@@ -51,17 +51,19 @@ class LaunchTuneR1(unittest.TestCase):
         return [ev.text for ev in self.lines]
 
     def test_a_qwen4_gguf_build_is_tuned_by_the_same_tune_as_tune_auto(self):
-        r = self.runner("UD-IQ3_XXS")
-        self.assertTrue(r.tuning_applies())
-        spawned = []
-        with mock.patch.object(Runner, "_spawn", lambda self, argv, **kw: spawned.append(argv) or FakeProc()), \
-                mock.patch.object(Runner, "stop_own_server_for_tuning"), mock.patch.object(Runner, "_cli", lambda self, *a: list(a)):
-            r.tune()
-        self.assertEqual(len(spawned), 1, "the launch ran the tune")
-        self.assertEqual(spawned[0][:2], ["tune", "auto"])
-        self.assertIn("thorough", spawned[0])
-        self.assertIsNotNone(r.tune_word, "the launch has a result of the tune to report")
-        self.assertFalse([t for t in self.texts() if "Tuning skipped" in t])
+        for model in ("UD-IQ3_XXS", "GSQ-RCO-IQ3_XXS"):
+            with self.subTest(model=model):
+                r = self.runner(model)
+                self.assertTrue(r.tuning_applies())
+                spawned = []
+                with mock.patch.object(Runner, "_spawn", lambda self, argv, **kw: spawned.append(argv) or FakeProc()), \
+                        mock.patch.object(Runner, "stop_own_server_for_tuning"), mock.patch.object(Runner, "_cli", lambda self, *a: list(a)):
+                    r.tune()
+                self.assertEqual(len(spawned), 1, "the launch ran the tune")
+                self.assertEqual(spawned[0][:2], ["tune", "auto"])
+                self.assertIn("thorough", spawned[0])
+                self.assertIsNotNone(r.tune_word, "the launch has a result of the tune to report")
+                self.assertFalse([t for t in self.texts() if "Tuning skipped" in t])
 
     def test_a_model_with_no_tuning_settings_says_so_in_one_line_and_never_says_tuned(self):
         for model in ("Compact", "Balanced", "Ultra"):                              # the .strata builds
@@ -159,7 +161,7 @@ class StopR3(unittest.TestCase):
         probe = socket.socket()
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
-        probe.listen(1)
+        probe.listen(64)                                          # a roomy backlog: Windows answers a connect to a full one with a refusal after 2 s, as it does to a closed port
         threading.Timer(1.0, probe.close).start()                 # the engine under the server lets go of its port a second later
         out = self.host(1, port)._stop_child()
         self.assertTrue(out["ok"], out)
@@ -169,7 +171,7 @@ class StopR3(unittest.TestCase):
     def test_exit_code_one_with_the_port_still_held_is_still_a_failed_stop(self):
         held = socket.socket()
         held.bind(("127.0.0.1", 0))
-        held.listen(1)
+        held.listen(64)                                           # (never accepted, but the kernel completes the connects: something holds the port)
         self.addCleanup(held.close)
         with mock.patch.object(runtime, "STOP_SETTLE", 0.5):
             out = self.host(1, held.getsockname()[1])._stop_child()

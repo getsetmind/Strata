@@ -178,6 +178,7 @@ int mode() {
     return v;
 }
 bool enabled() { return mode() != 0; }
+bool sg16_built() { return STRATA_HAVE_XMX_SG16 != 0; }
 
 int gu_max_mean() {
     static const int v = [] { const char* e = std::getenv("STRATA_PF_XMX_GU_MAX"); return e ? std::atoi(e) : 250; }();
@@ -213,13 +214,9 @@ void grouped_f16(const uint16_t* X, const uint16_t* const* W, const int32_t* cnt
 #endif
     } else {
 #if STRATA_HAVE_XMX_SG8
-        if (tot / n < 96) {
-            const int nt = fill<Small8>(gp, cnt, n);
-            launch<Small8, k_small_8>(q, Xh, Y, gp, nt, N, K);
-        } else {
-            const int nt = fill<Big8>(gp, cnt, n);
-            launch<Big8, k_big_8>(q, Xh, Y, gp, nt, N, K);
-        }
+        // Alchemist (DG2, SG8): Big8 (16 joint_matrix accumulators) triggers deterministic NaNs (#10208 / Q4-14); keep Small8.
+        const int nt = fill<Small8>(gp, cnt, n);
+        launch<Small8, k_small_8>(q, Xh, Y, gp, nt, N, K);
 #endif
     }
 }

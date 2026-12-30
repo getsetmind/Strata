@@ -682,10 +682,12 @@ int serve(strata::ds4::Model& m, const std::string& eos_list, bool spec, float c
     // shorter one is read again in about the time its slot would take).  Text only: a conversation that holds pictures
     // is not set aside, and a prompt with pictures takes none back.
     const auto env_num = [](const char* k, double d) { const char* v = std::getenv(k); return v ? std::atof(v) : d; };
+    // Do not require SLOT_KEEP: older engines would persist conversations if given both flags.
+    const bool ram_only = env_num("STRATA_DS4_SLOT_RAM_ONLY", 0) != 0;
     const bool slot_keep =
         std::getenv("STRATA_DS4_SLOT_KEEP") != nullptr && std::atoi(std::getenv("STRATA_DS4_SLOT_KEEP")) != 0;
     const bool reuse = std::getenv("STRATA_DS4_REUSE") == nullptr || std::atoi(std::getenv("STRATA_DS4_REUSE")) != 0;
-    int slot_max = slot_keep ? std::max(0, (int) env_num("STRATA_DS4_SLOT_CAP", 4)) : 0;
+    int slot_max = (ram_only || slot_keep) ? std::max(0, (int) env_num("STRATA_DS4_SLOT_CAP", 4)) : 0;
     const size_t slot_min = (size_t) std::max(1.0, env_num("STRATA_DS4_SLOT_MIN", 1024));
     const double slot_days = env_num("STRATA_DS4_SLOT_DAYS", 7);
     const uint64_t slot_budget = (uint64_t) (env_num("STRATA_DS4_SLOT_GB", 16) * 1073741824.0);
@@ -840,7 +842,7 @@ int serve(strata::ds4::Model& m, const std::string& eos_list, bool spec, float c
             for (size_t i = 0; i < slots.size(); ++i)
                 if (slots[i].data && (lru == SIZE_MAX || slots[i].used < slots[lru].used)) lru = i;
             if (lru == SIZE_MAX) break;
-            if (!slot_write_file(slots[lru])) slot_drop(lru);
+            if (ram_only || !slot_write_file(slots[lru])) slot_drop(lru);
         }
         int ram = 0, disk = 0;
         slot_count(ram, disk);
@@ -848,7 +850,7 @@ int serve(strata::ds4::Model& m, const std::string& eos_list, bool spec, float c
         std::snprintf(msg, sizeof msg, "saved a %zu-token conversation%s (%s in RAM in %.1f s); %d in RAM, %d in %s",
                       t.size(), why, gb(bytes).c_str(),
                       std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), ram, disk,
-                      slot_dir.string().c_str());
+                      ram_only ? "file storage (disabled)" : slot_dir.string().c_str());
         note(msg);
     };
     // the kept conversation this prompt shares the most of - past `floor` tokens, what the model itself can go back
@@ -996,7 +998,7 @@ int serve(strata::ds4::Model& m, const std::string& eos_list, bool spec, float c
                      std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
         return true;
     };
-    if (slot_max > 0) {
+    if (slot_max > 0 && !ram_only) {
         slot_dir = std::getenv("STRATA_DS4_SLOT_DIR") ? std::filesystem::path(std::getenv("STRATA_DS4_SLOT_DIR"))
                                                       : std::filesystem::path(pack) / "slots";
         std::error_code ec;
@@ -1055,7 +1057,7 @@ int serve(strata::ds4::Model& m, const std::string& eos_list, bool spec, float c
             slot_trim("");   // (the folder over STRATA_DS4_SLOT_GB: the least recently used conversation goes first)
         }
     }
-    if (slot_max > 0) {
+    if (slot_max > 0 && !ram_only) {
 #if !defined(_WIN32)
         // (the server ends the engine with QUIT and waits for it; a SIGTERM to the whole process group - systemd
         // stopping a service, a supervisor killing the server's group - must not end it mid-write, and a server that
@@ -2296,7 +2298,7 @@ int serve(strata::ds4::Model& m, const std::string& eos_list, bool spec, float c
     }
     // the engine ends (QUIT or the end of its input): the conversation in the model is set aside, and every one in
     // RAM is written to the folder, so the next run reads on from them
-    if (slot_max > 0) {
+    if (slot_max > 0 && !ram_only) {
         if (held.empty()) slot_put(" as the engine ended");
         size_t written = 0;
         while (true) {   // (a write can take the folder's least recently used conversation away: the list is asked again)

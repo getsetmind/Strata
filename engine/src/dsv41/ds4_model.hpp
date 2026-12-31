@@ -262,6 +262,7 @@ public:
     /// The positions restore() can go back to, latest first (a slot keeps them: it can be taken back at any of them).
     std::vector<int64_t> check_positions() const;
 
+    uint64_t pending_slot_bytes() const;
     /// The conversation in the model into `out` (slot_save): its position, its tokens, every window ring (the DSpark
     /// blocks' included), the compressors' partial groups and each KV source's compressed KV and index keys up to it,
     /// the pieces the state a prompt continues is made of.  0 and err: nothing was set aside (it holds pictures, there

@@ -688,6 +688,9 @@ int serve(strata::ds4::Model& m, const std::string& eos_list, bool spec, float c
         std::getenv("STRATA_DS4_SLOT_KEEP") != nullptr && std::atoi(std::getenv("STRATA_DS4_SLOT_KEEP")) != 0;
     const bool reuse = std::getenv("STRATA_DS4_REUSE") == nullptr || std::atoi(std::getenv("STRATA_DS4_REUSE")) != 0;
     int slot_max = (ram_only || slot_keep) ? std::max(0, (int) env_num("STRATA_DS4_SLOT_CAP", 4)) : 0;
+    const bool bounded = ram_only && std::getenv("STRATA_DS4_SLOT_RAM_MIB") != nullptr;
+    const double ram_mib = env_num("STRATA_DS4_SLOT_RAM_MIB", 0);
+    const uint64_t ram_budget = (uint64_t) (std::min(1048576.0, std::max(0.0, ram_mib)) * 1048576.0);
     const size_t slot_min = (size_t) std::max(1.0, env_num("STRATA_DS4_SLOT_MIN", 1024));
     const double slot_days = env_num("STRATA_DS4_SLOT_DAYS", 7);
     const uint64_t slot_budget = (uint64_t) (env_num("STRATA_DS4_SLOT_GB", 16) * 1073741824.0);
@@ -699,6 +702,9 @@ int serve(strata::ds4::Model& m, const std::string& eos_list, bool spec, float c
         uint64_t bytes = 0, used = 0;
         std::shared_ptr<std::vector<uint8_t>> data;   // the RAM slot's bytes (null: a file slot)
         std::vector<int64_t> cks;                     // the positions short of its end it can be taken back at
+        uint64_t ram_bytes() const {
+            return bytes + tokens.size() * sizeof(int32_t) + cks.size() * sizeof(int64_t);
+        }
     };
     std::vector<Slot> slots;
     uint64_t slot_clock = 0, slot_seq = 0;
@@ -814,11 +820,34 @@ int serve(strata::ds4::Model& m, const std::string& eos_list, bool spec, float c
         slot_trim(path);   // (the folder over its cap: the least recently used conversation goes, not this one)
         return true;
     };
+    const auto drop_older = [&](const std::vector<int32_t>& t) {
+        for (size_t i = slots.size(); i-- > 0;) {
+            const auto& old = slots[i].tokens;
+            if (old.size() <= t.size() && std::equal(old.begin(), old.end(), t.begin())) slot_drop(i);
+        }
+    };
     // the conversation in the model into a slot (the state is lost otherwise: another one takes the model)
     const auto slot_put = [&](const char* why) {
         if (slot_max <= 0) return;
         const std::vector<int32_t>& t = m.tokens();
         if (t.size() < slot_min) return;   // (a fresh engine's 0-token state is no conversation: nothing to set aside)
+        auto checks = m.check_positions();
+        if (bounded) {
+            const uint64_t state = m.pending_slot_bytes();
+            if (!state) return;
+            const uint64_t needed = state + t.size() * sizeof(int32_t) + checks.size() * sizeof(int64_t);
+            if (needed > ram_budget) return;
+            // Reserve before copying: a full conversation can otherwise exceed the budget during a switch.
+            drop_older(t);
+            uint64_t used = 0;
+            for (const auto& s : slots) used += s.ram_bytes();
+            while (!slots.empty() && (used > ram_budget - needed || slots.size() >= (size_t) slot_max)) {
+                const auto victim = std::min_element(slots.begin(), slots.end(),
+                    [](const Slot& a, const Slot& b) { return a.used < b.used; });
+                used -= victim->ram_bytes();
+                slot_drop((size_t) (victim - slots.begin()));
+            }
+        }
         const auto t0 = std::chrono::steady_clock::now();
         auto buf = std::make_shared<std::vector<uint8_t>>();
         std::string e;
@@ -829,10 +858,8 @@ int serve(strata::ds4::Model& m, const std::string& eos_list, bool spec, float c
                                      "when it comes back\n", e.c_str());
             return;
         }
-        for (size_t i = slots.size(); i-- > 0;)   // an earlier state of this conversation is superseded
-            if (slots[i].tokens.size() <= t.size() && std::equal(slots[i].tokens.begin(), slots[i].tokens.end(), t.begin()))
-                slot_drop(i);
-        slots.push_back({t, "", bytes, ++slot_clock, nullptr, m.check_positions()});
+        if (!bounded) drop_older(t);
+        slots.push_back({t, "", bytes, ++slot_clock, nullptr, std::move(checks)});
         slots.back().data = buf;
         while (true) {   // past the cap: the least recently used conversation in RAM to the folder, or gone
             int ram = 0, disk = 0;
